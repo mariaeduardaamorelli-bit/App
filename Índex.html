@@ -1,0 +1,485 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, 
+  collection, 
+  doc,
+  addDoc, 
+  deleteDoc,
+  query, 
+  onSnapshot, 
+  orderBy, 
+  serverTimestamp 
+} from 'firebase/firestore';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  onAuthStateChanged,
+  signInWithCustomToken
+} from 'firebase/auth';
+import { 
+  Send, 
+  User, 
+  MessageSquareWarning, 
+  Heart, 
+  MoreVertical,
+  ChevronRight,
+  ChevronLeft,
+  Loader2,
+  ArrowLeft,
+  X,
+  Bell,
+  Lock,
+  Calendar as CalendarIcon,
+  MessageCircle,
+  Plus,
+  Trash2
+} from 'lucide-react';
+
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'care-chat-app-yas-maria-v5';
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [role, setRole] = useState(null); 
+  const [pendingRole, setPendingRole] = useState(null);
+  const [password, setPassword] = useState('');
+  const [passError, setPassError] = useState(false);
+  const [activeTab, setActiveTab] = useState('chat');
+  
+  const [messages, setMessages] = useState([]);
+  const [reminders, setReminders] = useState([]);
+  const [inputText, setInputText] = useState('');
+  const [showAutoMenu, setShowAutoMenu] = useState(false);
+  const [showManual, setShowManual] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [msgMenu, setMsgMenu] = useState(null);
+  
+  const [unreadYas, setUnreadYas] = useState(0);
+  const [unreadMaria, setUnreadMaria] = useState(0);
+
+  const [lastReadYas, setLastReadYas] = useState(Date.now());
+  const [lastReadMaria, setLastReadMaria] = useState(Date.now());
+
+  const [selectedDate, setSelectedDate] = useState(new Date());
+  const [viewDate, setViewDate] = useState(new Date());
+  const [isReminderModalOpen, setIsReminderModalOpen] = useState(false);
+  const [newReminderText, setNewReminderText] = useState('');
+
+  const messagesEndRef = useRef(null);
+  const pressTimer = useRef(null);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    if (activeTab === 'chat' && role) {
+      scrollToBottom();
+      if (role === 'Yas') {
+        setUnreadYas(0);
+        setLastReadYas(Date.now());
+      }
+      if (role === 'Maria') {
+        setUnreadMaria(0);
+        setLastReadMaria(Date.now());
+      }
+    }
+  }, [messages, activeTab, role]);
+
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) { console.error("Erro na autenticação"); }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => setUser(u));
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const colPath = collection(db, 'artifacts', appId, 'public', 'data', 'chat_messages_v5');
+    const q = query(colPath, orderBy('createdAt', 'asc'));
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const msgs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setMessages(msgs);
+      
+      if (!role) {
+        let countForYas = 0;
+        let countForMaria = 0;
+        
+        msgs.forEach(m => {
+          const msgTime = m.createdAt?.seconds ? m.createdAt.seconds * 1000 : Date.now();
+          if (m.sender === 'Maria' && msgTime > lastReadYas) countForYas++;
+          if (m.sender === 'Yas' && msgTime > lastReadMaria) countForMaria++;
+        });
+        
+        setUnreadYas(countForYas);
+        setUnreadMaria(countForMaria);
+      }
+    }, (err) => console.error("Erro no snapshot:", err));
+
+    return () => unsubscribe();
+  }, [user, role, lastReadYas, lastReadMaria]);
+
+  useEffect(() => {
+    if (!user) return;
+    const colPath = collection(db, 'artifacts', appId, 'public', 'data', 'reminders_v5');
+    const unsubscribe = onSnapshot(colPath, (snapshot) => {
+      setReminders(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  const checkAutoResponse = (text) => {
+    const t = text.toLowerCase().trim();
+    const greetings = ['oi', 'olá', 'ola', 'bom dia', 'boa tarde', 'boa noite', 'oie'];
+    
+    if (greetings.some(g => t === g || t.startsWith(g + ' '))) {
+      const responses = [
+        "SISTEMA: [PROTOCOLO 402-AMOR]. Calma, respira... o tempo para de contar quando estou contigo. Tu és o meu porto seguro. ❤️",
+        "SISTEMA: [SINCERIDADE AUTOMÁTICA ATIVADA]. Não importa quanto tempo passe, a minha prioridade é fazer-te sorrir. Acalma esse coração, eu estou aqui por ti. 🥰",
+        "SISTEMA: [VERIFICAÇÃO DE SAUDADE 100%]. O cronómetro da distância está a chegar ao fim, fica tranquila. És a razão do meu melhor 'Bom dia'. 🌹",
+        "SISTEMA: [ALERTA DE AFETO PRIORITÁRIO]. Pausa tudo por um segundo. A vida é mais calma ao teu lado. Amo-te daqui até ao infinito. ❤️"
+      ];
+      const randomMsg = responses[Math.floor(Math.random() * responses.length)];
+      setTimeout(() => { handleSend(randomMsg, 'system'); }, 1500);
+    }
+  };
+
+  const handleLogin = (e) => {
+    e?.preventDefault();
+    const correctPass = pendingRole === 'Yas' ? 'yas123' : 'maria321';
+    if (password === correctPass) {
+      const now = Date.now();
+      if (pendingRole === 'Yas') {
+        setLastReadYas(now);
+        setUnreadYas(0);
+      } else {
+        setLastReadMaria(now);
+        setUnreadMaria(0);
+      }
+      setRole(pendingRole);
+      setPendingRole(null);
+      setPassword('');
+      setPassError(false);
+    } else {
+      setPassError(true);
+      setTimeout(() => setPassError(false), 2000);
+    }
+  };
+
+  const handleSend = async (textOverride = null, type = 'text') => {
+    const textToSend = textOverride || inputText;
+    if (!textToSend.trim() || !user || isSending) return;
+
+    setIsSending(true);
+    setMsgMenu(null);
+
+    try {
+      const messagesRef = collection(db, 'artifacts', appId, 'public', 'data', 'chat_messages_v5');
+      await addDoc(messagesRef, {
+        text: textToSend.trim(),
+        sender: type === 'system' ? 'Sistema' : role,
+        uid: user.uid,
+        type: type,
+        createdAt: serverTimestamp()
+      });
+      
+      if (!textOverride) {
+        checkAutoResponse(textToSend.trim());
+        setInputText('');
+      }
+      setShowAutoMenu(false);
+    } catch (error) { 
+      console.error("Erro ao enviar:", error); 
+    } finally { 
+      setIsSending(false); 
+    }
+  };
+
+  const deleteMessage = async (id) => {
+    try {
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'chat_messages_v5', id));
+      setMsgMenu(null);
+    } catch (error) { console.error("Erro ao apagar:", error); }
+  };
+
+  const handlePressStart = (id) => {
+    if (pressTimer.current) clearTimeout(pressTimer.current);
+    pressTimer.current = setTimeout(() => {
+      setMsgMenu(id);
+      if (navigator.vibrate) navigator.vibrate(60);
+    }, 700);
+  };
+
+  const handlePressEnd = () => { if (pressTimer.current) clearTimeout(pressTimer.current); };
+
+  const addReminder = async () => {
+    if (!newReminderText.trim()) return;
+    try {
+      const remindersRef = collection(db, 'artifacts', appId, 'public', 'data', 'reminders_v5');
+      await addDoc(remindersRef, {
+        dateKey: selectedDate.toDateString(),
+        text: newReminderText.trim(),
+        author: role,
+        createdAt: serverTimestamp()
+      });
+      setNewReminderText('');
+      setIsReminderModalOpen(false);
+    } catch (e) { console.error(e); }
+  };
+
+  const deleteReminder = async (id) => {
+    try { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'reminders_v5', id)); } catch (e) { console.error(e); }
+  };
+
+  const triggerComplaint = (id) => {
+    const partner = role === 'Yas' ? 'Maria' : 'Yas';
+    const options = {
+      atendente: { msg: `🚨 CANAL DIRETO: ${role} exige falar com a Atendente ${partner} AGORA!`, type: 'text' },
+      carinho: { msg: `🧸 PROTOCOLO DE AFETO: ${role} informou que os níveis de carinho estão baixos. Favor recarregar.`, type: 'system' },
+      resposta: { msg: `⏳ AGUARDANDO RETORNO: ${role} abriu um chamado de "Quero Resposta". O vácuo está sendo monitorado.`, type: 'system' },
+      saudade: { msg: `❤️ ALERTA DE SAUDADE: ${role} enviou um sinal de fumaça amoroso. Ela quer você por perto.`, type: 'system' },
+      seria: { msg: `⚠️ RECLAMAÇÃO SÉRIA: ${role} registrou uma queixa de nível 1. Assunto importante à vista.`, type: 'system' },
+      serissima: { msg: `🔥 RECLAMAÇÃO SERÍSSIMA: ${role} acionou o botão de emergência. O clima esquentou.`, type: 'system' }
+    };
+    handleSend(options[id].msg, options[id].type);
+  };
+
+  const renderCalendar = () => {
+    const year = viewDate.getFullYear();
+    const month = viewDate.getMonth();
+    const days = [];
+    const totalDays = new Date(year, month + 1, 0).getDate();
+    const startDay = new Date(year, month, 1).getDay();
+    for (let i = 0; i < startDay; i++) days.push(<div key={`empty-${i}`} className="h-10 w-full" />);
+    for (let d = 1; d <= totalDays; d++) {
+      const curr = new Date(year, month, d);
+      const isSelected = selectedDate.toDateString() === curr.toDateString();
+      const hasReminders = reminders.some(r => r.dateKey === curr.toDateString());
+      days.push(
+        <button key={d} onClick={() => setSelectedDate(curr)} className={`h-12 w-full flex flex-col items-center justify-center rounded-xl relative transition-all hover:bg-pink-100 ${isSelected ? (role === 'Yas' ? 'bg-blue-600 text-white' : 'bg-[#FF1493] text-white') : ''}`}>
+          <span className="text-sm font-bold">{d}</span>
+          {hasReminders && !isSelected && <div className="w-1.5 h-1.5 rounded-full absolute bottom-1.5 bg-pink-400" />}
+        </button>
+      );
+    }
+    return days;
+  };
+
+  if (pendingRole) {
+    const colorClass = pendingRole === 'Yas' ? 'bg-blue-600' : 'bg-[#FF1493]';
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-pink-50 p-6">
+        <div className="bg-white p-8 rounded-3xl shadow-xl max-w-sm w-full border border-pink-100 animate-in zoom-in-95">
+          <button onClick={() => setPendingRole(null)} className="mb-4 text-slate-400 flex items-center gap-1 text-sm"><ArrowLeft size={16} /> Voltar</button>
+          <div className={`${colorClass} w-16 h-16 rounded-2xl flex items-center justify-center text-white mx-auto mb-4 shadow-lg`}><Lock size={32} /></div>
+          <h2 className="text-xl font-bold text-center mb-1">Acesso Restrito</h2>
+          <p className="text-center text-slate-500 text-sm mb-6">Olá {pendingRole}, a tua senha:</p>
+          <form onSubmit={handleLogin} className="space-y-4">
+            <input autoFocus type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={`w-full p-4 rounded-2xl border ${passError ? 'border-red-500 bg-red-50 animate-shake' : 'border-slate-100 bg-slate-50'} outline-none text-center font-bold`} />
+            <button type="submit" className={`w-full py-4 rounded-2xl font-bold text-white shadow-md ${colorClass}`}>Entrar no SAC</button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (!role) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-pink-50 p-6">
+        <div className="bg-white p-8 rounded-3xl shadow-xl max-w-sm w-full text-center border border-pink-100">
+          <Heart className="w-16 h-16 text-pink-500 mx-auto mb-4 fill-pink-500 animate-pulse" />
+          <h1 className="text-2xl font-bold mb-2 text-pink-600">Yas e Maria: central de Dr</h1>
+          <p className="text-pink-400 mb-8 text-[10px] font-black uppercase tracking-widest text-center">Gestão de Afeto v5</p>
+          <div className="space-y-4">
+            <button onClick={() => setPendingRole('Yas')} className="w-full py-4 rounded-2xl font-bold flex items-center justify-center gap-3 bg-blue-600 text-white shadow-md active:scale-95 transition-transform relative">
+              <User size={20} /> Sou a Yas
+              {unreadYas > 0 && <div className="absolute -top-2 -right-2 bg-red-500 text-white text-[10px] w-6 h-6 rounded-full flex items-center justify-center border-2 border-white animate-bounce shadow-lg">{unreadYas}</div>}
+            </button>
+            <button onClick={() => setPendingRole('Maria')} className="w-full py-4 rounded-2xl font-bold flex items-center justify-center gap-3 bg-[#FF1493] text-white shadow-md active:scale-95 transition-transform relative">
+              <User size={20} /> Sou a Maria
+              {unreadMaria > 0 && <div className="absolute -top-2 -right-2 bg-red-500 text-white text-[10px] w-6 h-6 rounded-full flex items-center justify-center border-2 border-white animate-bounce shadow-lg">{unreadMaria}</div>}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const roleColor = role === 'Yas' ? 'bg-blue-600' : 'bg-[#FF1493]';
+
+  return (
+    <div className="flex flex-col h-screen bg-pink-50 font-sans overflow-hidden">
+      <div className={`${roleColor} text-white p-4 flex items-center justify-between shadow-md z-30`}>
+        <div className="flex items-center gap-3">
+          <button onClick={() => {
+            const now = Date.now();
+            if (role === 'Yas') setLastReadYas(now);
+            if (role === 'Maria') setLastReadMaria(now);
+            setRole(null);
+          }} className="p-1 hover:bg-black/10 rounded-lg"><ArrowLeft size={22} /></button>
+          <div>
+            <h2 className="font-bold text-sm tracking-tight">Yas e Maria: central de Dr</h2>
+            <p className="text-[10px] text-white/80 uppercase font-bold">{activeTab === 'chat' ? 'Chat Ativo' : 'Agenda do Casal'}</p>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => setActiveTab(activeTab === 'chat' ? 'calendar' : 'chat')} className="p-2 bg-white/20 rounded-xl hover:bg-white/30 transition-colors">
+            {activeTab === 'chat' ? <CalendarIcon size={20} /> : <MessageCircle size={20} />}
+          </button>
+          <button onClick={() => setShowManual(true)} className="p-2 opacity-80"><MoreVertical size={20} /></button>
+        </div>
+      </div>
+
+      {activeTab === 'chat' ? (
+        <>
+          <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-pink-50/50" onClick={() => setMsgMenu(null)}>
+            {messages.map((msg) => {
+              const isMe = msg.sender === role;
+              const isSystem = msg.type === 'system' || msg.sender === 'Sistema';
+              if (isSystem) return (
+                <div key={msg.id} className="flex justify-center my-4 animate-in fade-in duration-500">
+                  <span className="bg-white/90 text-slate-800 text-[9px] px-5 py-2 rounded-2xl font-bold border border-pink-100 text-center max-w-[90%] shadow-sm leading-relaxed">
+                    {msg.text}
+                  </span>
+                </div>
+              );
+              
+              const isMenuOpen = msgMenu === msg.id;
+              const bubbleColor = isMe ? roleColor : (msg.sender === 'Yas' ? 'bg-blue-600' : 'bg-[#FF1493]');
+              
+              return (
+                <div 
+                  key={msg.id} 
+                  className={`flex ${isMe ? 'justify-end' : 'justify-start'} relative animate-in slide-in-from-bottom-2 duration-300`}
+                  onMouseDown={() => handlePressStart(msg.id)}
+                  onMouseUp={handlePressEnd}
+                  onTouchStart={() => handlePressStart(msg.id)}
+                  onTouchEnd={handlePressEnd}
+                  onContextMenu={(e) => { e.preventDefault(); setMsgMenu(msg.id); }}
+                >
+                  {isMenuOpen && (
+                    <div className={`absolute -top-10 z-50 animate-in zoom-in-95 ${isMe ? 'right-0' : 'left-0'}`}>
+                      <button onClick={(e) => { e.stopPropagation(); deleteMessage(msg.id); }} className="bg-red-600 text-white text-[10px] font-black px-4 py-2 rounded-full shadow-xl flex items-center gap-2 uppercase tracking-tighter active:scale-90 transition-transform">
+                        <Trash2 size={12} /> Apagar
+                      </button>
+                    </div>
+                  )}
+                  <div className={`max-w-[80%] px-4 py-2 rounded-2xl shadow-sm transition-all ${bubbleColor} text-white ${isMe ? 'rounded-tr-none' : 'rounded-tl-none'} ${isMenuOpen ? 'ring-4 ring-red-400 scale-[1.02]' : ''}`}>
+                    {!isMe && <p className="text-[10px] font-black mb-1 uppercase tracking-tighter opacity-80">{msg.sender}</p>}
+                    <p className="text-[14px] leading-relaxed break-words font-medium">{msg.text}</p>
+                    <div className="text-[8px] mt-1 text-right opacity-70 font-bold">
+                       {msg.createdAt ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : '...'}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            <div ref={messagesEndRef} className="h-4" />
+          </div>
+
+          {showAutoMenu && (
+            <div className="absolute bottom-20 left-4 right-4 bg-white rounded-3xl shadow-2xl p-4 z-40 border border-pink-100 animate-in slide-in-from-bottom-5">
+              <h3 className="font-bold text-pink-600 mb-3 px-2 flex items-center gap-2 border-b border-pink-50 pb-2 uppercase text-[10px] tracking-widest"><MessageSquareWarning size={14} /> Protocolos de Emergência</h3>
+              <div className="grid grid-cols-1 gap-1">
+                {['carinho', 'resposta', 'saudade', 'seria', 'serissima', 'atendente'].map(id => (
+                  <button key={id} onClick={() => triggerComplaint(id)} className="w-full flex items-center gap-4 p-3 hover:bg-pink-50 rounded-2xl text-left font-bold text-slate-700 text-xs">
+                    {id === 'carinho' && '🧸 Preciso de carinho'}
+                    {id === 'resposta' && '⏳ Quero resposta'}
+                    {id === 'saudade' && '❤️ Estou com saudade'}
+                    {id === 'seria' && '⚠️ Reclamação séria'}
+                    {id === 'serissima' && '🔥 Reclamação seríssima'}
+                    {id === 'atendente' && '📞 Falar com a atendente'}
+                    <ChevronRight size={14} className="ml-auto text-pink-200" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="p-3 bg-white border-t border-pink-100 flex items-center gap-2 relative z-20">
+            <button onClick={() => setShowAutoMenu(!showAutoMenu)} className={`p-3 rounded-full transition-all ${showAutoMenu ? roleColor + ' text-white shadow-lg' : 'bg-pink-50 text-pink-500'}`}><MessageSquareWarning size={20} /></button>
+            <input type="text" placeholder="Diz algo..." value={inputText} onChange={(e) => setInputText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} className="flex-1 bg-pink-50/50 p-3 px-5 rounded-full outline-none text-sm focus:bg-white focus:ring-1 focus:ring-pink-200 transition-all" />
+            <button onClick={() => handleSend()} disabled={!inputText.trim() || isSending} className={`p-3 rounded-full shadow-lg transition-all ${!inputText.trim() || isSending ? 'bg-slate-200 text-slate-400' : roleColor + ' text-white active:scale-90'}`}>
+              {isSending ? <Loader2 size={20} className="animate-spin" /> : <Send size={20} />}
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="flex-1 flex flex-col bg-white overflow-hidden">
+          <div className="p-4 bg-pink-50 border-b border-pink-100 flex items-center justify-between">
+            <span className="font-bold text-pink-700 text-sm">{viewDate.toLocaleString('pt-PT', { month: 'long', year: 'numeric' })}</span>
+            <div className="flex gap-1">
+              <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1))} className="p-1"><ChevronLeft size={20} /></button>
+              <button onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() + 1))} className="p-1"><ChevronRight size={20} /></button>
+            </div>
+          </div>
+          <div className="p-4 flex-1 overflow-y-auto">
+            <div className="grid grid-cols-7 mb-2 text-center text-[10px] font-black text-pink-300 uppercase">
+              {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(d => <div key={d}>{d}</div>)}
+            </div>
+            <div className="grid grid-cols-7 gap-1">{renderCalendar()}</div>
+            <div className="mt-8 pb-20">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-bold text-slate-700 flex items-center gap-2"><div className={`w-2 h-6 rounded-full ${roleColor}`} /> Lembretes</h3>
+                <button onClick={() => setIsReminderModalOpen(true)} className={`${roleColor} text-white p-2 rounded-xl shadow-lg`}><Plus size={20} /></button>
+              </div>
+              <div className="space-y-3">
+                {reminders.filter(r => r.dateKey === selectedDate.toDateString()).map(rem => (
+                  <div key={rem.id} className="bg-slate-50 p-4 rounded-2xl border border-slate-100 flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-bold text-slate-700">{rem.text}</p>
+                      <p className="text-[9px] font-bold text-pink-400 uppercase mt-1">Por: {rem.author}</p>
+                    </div>
+                    <button onClick={() => deleteReminder(rem.id)} className="text-slate-300 hover:text-red-500"><Trash2 size={16} /></button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isReminderModalOpen && (
+        <div className="absolute inset-0 bg-black/60 z-50 flex items-center justify-center p-6 backdrop-blur-sm">
+          <div className="bg-white rounded-3xl w-full max-w-sm overflow-hidden shadow-2xl">
+            <div className={`${roleColor} p-4 flex justify-between items-center text-white`}><div className="flex items-center gap-2 font-bold"><Plus size={20} /> Novo Lembrete</div><button onClick={() => setIsReminderModalOpen(false)}><X size={20} /></button></div>
+            <div className="p-6 space-y-4">
+              <textarea value={newReminderText} onChange={(e) => setNewReminderText(e.target.value)} placeholder="O que precisam de recordar?" className="w-full h-32 p-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none text-sm resize-none" />
+              <button onClick={addReminder} disabled={!newReminderText.trim()} className={`w-full py-4 rounded-2xl font-bold text-white ${roleColor}`}>Guardar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showManual && (
+        <div className="absolute inset-0 bg-black/60 z-50 flex items-center justify-center p-6 backdrop-blur-sm" onClick={() => setShowManual(false)}>
+          <div className="bg-white rounded-3xl w-full max-w-sm overflow-hidden shadow-2xl p-6 text-xs text-slate-600 leading-relaxed italic">
+            <p className="mb-4">📍 <strong>Notificações Inteligentes:</strong> O contador no menu inicial só mostra mensagens enviadas *depois* da tua última visualização do chat.</p>
+            <p className="mb-4">🗑️ <strong>Apagar:</strong> Mantém pressionado por 1s para remover qualquer mensagem.</p>
+            <p>🤖 <strong>Auto-SAC:</strong> As saudações ativam os protocolos de afeto automáticos.</p>
+          </div>
+        </div>
+      )}
+
+      <style>{`
+        @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+        .animate-shake { animation: shake 0.2s ease-in-out 0s 2; }
+      `}</style>
+    </div>
+  );
+};
+
+export default App;
+
